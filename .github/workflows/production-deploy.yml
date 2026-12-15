@@ -76,10 +76,9 @@ jobs:
             test -f /etc/agent-foundry/production.env;
             set -a; . /etc/agent-foundry/production.env; set +a;
             export APP_VERSION=${RELEASE_SHA};
-            export APP_VERSION=$RELEASE_SHA;
-            cd $release;
+            cd \$release;
             sh ops/deploy.sh;
-            ln -sfn $release /opt/agent-foundry/current
+            ln -sfn \$release /opt/agent-foundry/current
           "
       - name: Production acceptance smoke
         shell: bash
