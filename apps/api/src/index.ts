@@ -1250,6 +1250,9 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     const releaseVersion=typeof body.releaseVersion==="string"?body.releaseVersion.trim():"";
     const idempotencyKey=typeof body.idempotencyKey==="string"?body.idempotencyKey.trim():"";
     if(!releaseVersion) return json(res,400,{error:"release_version_required"});
+    if(!/^[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*$/.test(releaseVersion) || releaseVersion.length>80) {
+      return json(res,400,{error:"invalid_release_version"});
+    }
     try { assertSafeObjectKeySegment(releaseVersion,"release_version"); }
     catch { return json(res,400,{error:"release_version_invalid"}); }
     if(idempotencyKey.length<8) return json(res,400,{error:"idempotency_key_required"});
@@ -1724,13 +1727,6 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
           [publicationId,registrationReference,idempotencyKey,JSON.stringify(payload),JSON.stringify(responsePayload)],
         );
 
-        await client.query(
-          `UPDATE frankai_registration_attempts
-           SET status='REGISTERED',response_payload=$2::jsonb,registration_reference=$3,updated_at=now()
-           WHERE publication_record_id=$1`,
-          [publicationId,JSON.stringify(responsePayload),registrationReference],
-        );
-
         const registrationEvidence={request:payload,response:responsePayload,registrationReference};
         const registrationObjectKey=`workspaces/${item.workspace_id}/agents/${item.registry_id}/versions/${item.version}/frankai/${record.rows[0]!.id}.json`;
         const registrationStorageBody=canonicalJson(registrationEvidence);
@@ -1757,6 +1753,13 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
               expectedSha256:registrationStorageSha256,
             }),
           ],
+        );
+
+        await client.query(
+          `UPDATE frankai_registration_attempts
+           SET status='REGISTERED',response_payload=$2::jsonb,registration_reference=$3,updated_at=now()
+           WHERE publication_record_id=$1`,
+          [publicationId,JSON.stringify(responsePayload),registrationReference],
         );
 
         await client.query(

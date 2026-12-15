@@ -11,7 +11,7 @@ permissions:
 jobs:
   production-operations:
     name: Production Operations
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     services:
       postgres:
         image: postgres:16
@@ -126,8 +126,30 @@ jobs:
       - name: Verify backup and restore
         shell: bash
         run: |
-          archive=$(BACKUP_ROOT=/tmp/foundry-backups sh ops/backup.sh)
+          # Match the postgres:16 service for both archive creation and restore.
+          if [ ! -x /usr/lib/postgresql/16/bin/pg_restore ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y postgresql-client-16
+          fi
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          pg_dump --version | grep -E 'PostgreSQL\) 16[.]'
+          pg_restore --version | grep -E 'PostgreSQL\) 16[.]'
+          test "$(psql "$DATABASE_URL" -Atc 'SHOW server_version_num')" -ge 160000
+          test "$(psql "$DATABASE_URL" -Atc 'SHOW server_version_num')" -lt 170000
+          printf '%s' "$DATABASE_URL" >/tmp/foundry-db-url
+          printf '%s' "$OBJECT_STORAGE_ACCESS_KEY" >/tmp/foundry-s3-access
+          printf '%s' "$OBJECT_STORAGE_SECRET_KEY" >/tmp/foundry-s3-secret
+          archive=$(
+            env -u DATABASE_URL -u OBJECT_STORAGE_ACCESS_KEY -u OBJECT_STORAGE_SECRET_KEY \
+              DATABASE_URL_FILE=/tmp/foundry-db-url \
+              OBJECT_STORAGE_ACCESS_KEY_FILE=/tmp/foundry-s3-access \
+              OBJECT_STORAGE_SECRET_KEY_FILE=/tmp/foundry-s3-secret \
+              BACKUP_ROOT=/tmp/foundry-backups \
+              sh ops/backup.sh
+          )
           sh ops/backup-verify.sh "$archive"
+          env_archive=$(BACKUP_ROOT=/tmp/foundry-env-backups sh ops/backup.sh)
+          sh ops/backup-verify.sh "$env_archive"
           createdb -h localhost -U foundry foundry_restore
           DATABASE_URL=postgres://foundry:foundry@localhost:5432/foundry_restore sh ops/restore.sh "$archive"
           restored=$(psql -h localhost -U foundry -d foundry_restore -Atc "select count(*) from app_schema_migrations")
@@ -137,6 +159,7 @@ jobs:
         run: |
           grep -q "Strict-Transport-Security" ops/Caddyfile
           grep -q "X-Frame-Options" ops/Caddyfile
+          grep -q "respond @metrics 404" ops/Caddyfile
           grep -q "handle /api/metrics" ops/Caddyfile
           grep -q "respond 404" ops/Caddyfile
           test -f docs/security/PHASE-7-SECURITY-REVIEW.md

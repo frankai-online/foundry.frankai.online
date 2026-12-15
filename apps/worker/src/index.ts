@@ -20,7 +20,8 @@ import { ArtifactStore, storageConfigFromEnvironment } from "@agent-foundry/stor
 import { randomUUID } from "node:crypto";
 
 const pollMs = Number(process.env.WORKER_POLL_MS ?? 1000);
-const operationalLeaseSeconds = Number(process.env.OPERATIONAL_JOB_LEASE_SECONDS ?? 300);
+const workerId=process.env.WORKER_ID??`worker-${randomUUID()}`;
+const operationalLeaseSeconds=Math.max(30,Number(process.env.OPERATIONAL_JOB_LEASE_SECONDS??120));
 // Initialize the model only for a transformation. Storage and operational
 // processing must remain available while model credentials are unconfigured.
 let engine: PromptForgeEngine | null = null;
@@ -28,7 +29,6 @@ function getEngine() {
   if (!engine) engine = new PromptForgeEngine(createPromptForgeProviderFromEnvironment());
   return engine;
 }
-const workerId=process.env.WORKER_ID??`worker-${randomUUID()}`;
 let artifactStore:ArtifactStore|null=null;
 
 function getArtifactStore() {
@@ -552,12 +552,53 @@ async function heartbeat() {
 
 async function claimOperationalJob():Promise<OperationalJob|null> {
   return transaction(async(client)=>{
+    const expired=await client.query<{
+      id:string;workspace_id:string|null;job_type:string;payload:Record<string,unknown>;attempts:number;
+    }>(
+      `UPDATE operational_jobs
+       SET status='DEAD',
+           last_error=COALESCE(last_error,'worker lease expired after max attempts'),
+           locked_at=NULL,locked_by=NULL,lock_token=NULL
+       WHERE status='RUNNING'
+         AND locked_at IS NOT NULL
+         AND locked_at<=now()-($1::text||' seconds')::interval
+         AND attempts>=max_attempts
+       RETURNING id,workspace_id,job_type,payload,attempts`,
+      [String(operationalLeaseSeconds)],
+    );
+    for(const job of expired.rows) {
+      const artifactObjectId=typeof job.payload.artifactObjectId==="string"?job.payload.artifactObjectId:null;
+      if(artifactObjectId) {
+        await client.query(
+          `UPDATE artifact_objects
+           SET storage_status='DEAD',
+               last_error=COALESCE(last_error,'worker lease expired after max attempts')
+           WHERE id=$1 AND storage_status<>'STORED'`,
+          [artifactObjectId],
+        );
+      }
+      await client.query(
+        `INSERT INTO security_events(workspace_id,event_type,severity,subject_type,subject_id,evidence)
+         VALUES ($1,'operational_job_dead_letter','HIGH','operational_job',$2,$3::jsonb)`,
+        [job.workspace_id,job.id,JSON.stringify({
+          jobType:job.job_type,
+          error:"worker lease expired after max attempts",
+          attempts:job.attempts,
+          artifactObjectId,
+        })],
+      );
+    }
+
     const result=await client.query<OperationalJob>(
       `WITH next AS (
          SELECT id FROM operational_jobs
          WHERE (
            (status IN ('QUEUED','RETRY') AND available_at<=now())
-           OR (status='RUNNING' AND locked_at < now() - ($2::text || ' seconds')::interval)
+           OR
+           (status='RUNNING'
+             AND locked_at IS NOT NULL
+             AND locked_at<=now()-($2::text||' seconds')::interval
+             AND attempts<max_attempts)
          )
          ORDER BY available_at,created_at
          FOR UPDATE SKIP LOCKED
@@ -574,13 +615,28 @@ async function claimOperationalJob():Promise<OperationalJob|null> {
   });
 }
 
-async function finishOperationalJob(job:OperationalJob) {
-  await query(
-    `UPDATE operational_jobs
-     SET status='COMPLETED',completed_at=now(),locked_at=NULL,locked_by=NULL,last_error=NULL
-     WHERE id=$1 AND locked_by=$2 AND lock_token=$3`,
-    [job.id,workerId,job.lock_token],
-  );
+async function finishOperationalJob(job:OperationalJob, stored?:{id:string;key:string;sha256:string;byteSize:number}) {
+  return transaction(async client => {
+    const completed = await client.query(
+      `UPDATE operational_jobs
+       SET status='COMPLETED',completed_at=now(),locked_at=NULL,locked_by=NULL,lock_token=NULL,last_error=NULL
+       WHERE id=$1 AND locked_by=$2 AND lock_token=$3 AND status='RUNNING'`,
+      [job.id,workerId,job.lock_token],
+    );
+    if (!completed.rowCount || !stored) return;
+    const updated = await client.query(
+      `UPDATE artifact_objects
+       SET storage_status='STORED',attempts=attempts+1,last_error=NULL,stored_at=now()
+       WHERE id=$1 AND object_key=$2 AND sha256=$3`,
+      [stored.id,stored.key,stored.sha256],
+    );
+    if (updated.rowCount !== 1) throw new Error("artifact identity changed");
+    await client.query(
+      `INSERT INTO audit_records(actor,action,target_type,target_id,evidence)
+       VALUES ('system','artifact_stored','artifact_object',$1,$2::jsonb)`,
+      [stored.id,JSON.stringify({objectKey:stored.key,sha256:stored.sha256,byteSize:stored.byteSize,workerId})],
+    );
+  });
 }
 
 async function failOperationalJob(job:OperationalJob,error:unknown) {
@@ -627,18 +683,7 @@ async function processOperationalJob(job:OperationalJob) {
 
       const stored=await getArtifactStore().putJson(objectKey,content,expectedSha256);
       const verified=await getArtifactStore().verify(objectKey,expectedSha256);
-      await query(
-        `UPDATE artifact_objects
-         SET storage_status='STORED',attempts=attempts+1,last_error=NULL,stored_at=now()
-         WHERE id=$1`,
-        [artifactObjectId],
-      );
-      await query(
-        `INSERT INTO audit_records(actor,action,target_type,target_id,evidence)
-         VALUES ('system','artifact_stored','artifact_object',$1,$2::jsonb)`,
-        [artifactObjectId,JSON.stringify({objectKey,sha256:stored.sha256,byteSize:verified.byteSize,workerId})],
-      );
-      await finishOperationalJob(job);
+      await finishOperationalJob(job,{id:artifactObjectId,key:objectKey,sha256:stored.sha256,byteSize:verified.byteSize});
       return;
     }
 
@@ -656,8 +701,7 @@ async function processOperationalJob(job:OperationalJob) {
     }
 
     if(job.job_type==="BACKUP_VERIFY") {
-      await finishOperationalJob(job);
-      return;
+      throw new Error("BACKUP_VERIFY requires a verified restore receipt");
     }
 
     throw new Error(`unsupported operational job type ${job.job_type}`);
