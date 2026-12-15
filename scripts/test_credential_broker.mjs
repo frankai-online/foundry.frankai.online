@@ -60,7 +60,10 @@ async function main() {
     [workspaceId,otherWorkspaceId],
   );
 
-  const decisionAt="2026-10-10T00:00:00.000Z";
+  // Keep the existing synthetic offsets inside an active database-clock window.
+  const epoch=Date.parse((await query("SELECT clock_timestamp() AS instant")).rows[0].instant)-65000;
+  const at=(seconds)=>new Date(epoch+seconds*1000).toISOString();
+  const decisionAt=at(0);
   const resolution=resolveAuthority({
     contract,
     plan:{
@@ -73,7 +76,7 @@ async function main() {
       authorizationId:"broker-auth",
       roleId:"reader",
       mode:"AUTHORIZE_ROLE",
-      expiresAt:"2026-10-10T00:10:00.000Z"
+      expiresAt:at(600)
     }],
     now:decisionAt
   });
@@ -99,7 +102,7 @@ async function main() {
     token:issued.token,
     publicKeyPem,
     expectedKeyId:"broker-key-1",
-    now:"2026-10-10T00:01:00.000Z",
+    now:at(60),
     invocation:{
       taskId:"broker-task",
       planId:"broker-plan",
@@ -146,7 +149,7 @@ async function main() {
     persistedEnforcement:durablePep,
     currentTokenState:tokenState,
     credentialBinding:durableBinding,
-    now:"2026-10-10T00:01:01.000Z",
+    now:at(61),
     persistAuthorization:async(decision)=>{
       const persisted=await persistCredentialBrokerDecision(decision);
       return {evidenceId:persisted.evidenceId,auditRecordId:persisted.auditRecordId};
@@ -156,7 +159,7 @@ async function main() {
       assert.equal(input.credentialHandle,credentialBinding.credentialHandle);
       return {
         value:"integration-secret-token",
-        expiresAt:"2026-10-10T00:05:00.000Z"
+        expiresAt:at(300)
       };
     },
     consumeCredential:async(input)=>{
@@ -216,7 +219,7 @@ async function main() {
     persistedEnforcement:durablePep,
     currentTokenState:tokenState,
     credentialBinding:durableBinding,
-    now:"2026-10-10T00:01:02.000Z",
+    now:at(62),
     persistAuthorization:async(decision)=>{
       const persisted=await persistCredentialBrokerDecision(decision);
       return {evidenceId:persisted.evidenceId,auditRecordId:persisted.auditRecordId};
@@ -241,7 +244,7 @@ async function main() {
     persistedEnforcement:durablePep,
     currentTokenState:tokenState,
     credentialBinding:disabled,
-    now:"2026-10-10T00:01:02.000Z",
+    now:at(62),
     persistAuthorization:async(decision)=>{
       const persisted=await persistCredentialBrokerDecision(decision);
       return {evidenceId:persisted.evidenceId,auditRecordId:persisted.auditRecordId};
