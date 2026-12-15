@@ -137,8 +137,9 @@ jobs:
               BACKUP_ROOT=/tmp/foundry-backups \
               sh ops/backup.sh
           )
-          archive=$(BACKUP_ROOT=/tmp/foundry-backups sh ops/backup.sh)
           sh ops/backup-verify.sh "$archive"
+          env_archive=$(BACKUP_ROOT=/tmp/foundry-env-backups sh ops/backup.sh)
+          sh ops/backup-verify.sh "$env_archive"
           createdb -h localhost -U foundry foundry_restore
           DATABASE_URL=postgres://foundry:foundry@localhost:5432/foundry_restore sh ops/restore.sh "$archive"
           restored=$(psql -h localhost -U foundry -d foundry_restore -Atc "select count(*) from app_schema_migrations")
