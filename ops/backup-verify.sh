@@ -6,5 +6,6 @@ test -f "$archive"
 test -f "$sha_file"
 cd "$(dirname "$archive")"
 sha256sum -c "$(basename "$sha_file")"
-tar -tzf "$(basename "$archive")" | grep -q "foundry.dump"
+listing=$(tar -tzf "$(basename "$archive")")
+printf '%s\n' "$listing" | grep -Eq '(^|/)foundry[.]dump$'
 echo "backup verification PASS"
