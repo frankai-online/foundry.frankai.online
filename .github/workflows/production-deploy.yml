@@ -5,7 +5,6 @@ on:
     inputs:
       ref:
         description: Accepted full commit SHA to deploy
-        description: Accepted commit SHA or tag to deploy
         required: true
         type: string
 
@@ -41,12 +40,6 @@ jobs:
           release_sha=$(git rev-parse HEAD)
           test "$release_sha" = "$RELEASE_REF"
           printf 'RELEASE_SHA=%s\n' "$release_sha" >> "$GITHUB_ENV"
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.ref }}
-      - name: Resolve checked-out release identity
-        shell: bash
-        run: echo "RELEASE_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
       - name: Configure production SSH
         shell: bash
         env:
