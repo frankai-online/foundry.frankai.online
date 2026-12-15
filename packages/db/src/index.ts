@@ -680,6 +680,30 @@ export async function persistCredentialBrokerDecision(
       [evidenceId],
     );
 
+    // Recheck durable state under row locks, including on an audit retry.
+    if (decision.outcome === "AUTHORIZED") {
+      const e = decision.evidence;
+      const binding = await client.query<{credential_handle:string}>(
+        `SELECT credential_handle FROM credential_binding_records
+         WHERE workspace_id=$1 AND binding_id=$2 AND status='ACTIVE'
+           AND registry_sha256=$3 AND tool_id=$4 AND operation=$5
+           AND operation_binding_id=$6 AND provider=$7 FOR SHARE`,
+        [e.workspaceId,e.credentialBindingId,e.registrySha256,e.toolId,e.operation,e.operationBindingId,e.provider],
+      );
+      if (binding.rowCount !== 1 || sha256Text(binding.rows[0]!.credential_handle) !== e.credentialHandleSha256) {
+        throw new Error("credential binding unavailable");
+      }
+      const token = await client.query(
+        `SELECT 1 FROM capability_token_records
+         WHERE token_sha256=$1 AND decision_id=$2 AND task_id=$3 AND plan_id=$4
+           AND session_id IS NOT DISTINCT FROM $5 AND revoked_at IS NULL
+           AND issued_at<=clock_timestamp() AND expires_at>clock_timestamp()
+         FOR SHARE`,
+        [e.tokenSha256,e.authorityDecisionId,e.taskId,e.planId,e.sessionId],
+      );
+      if (token.rowCount !== 1) throw new Error("capability unavailable");
+    }
+
     const action = decision.outcome === "AUTHORIZED"
       ? "credential_use_authorized"
       : decision.outcome === "EXECUTED"
