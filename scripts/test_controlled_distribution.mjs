@@ -100,7 +100,6 @@ await call("/v1/agent-versions/"+subject.agentVersionId+"/package",{method:"POST
   idempotencyKey:"pkg-unsafe-version-0001"
 })},token,400);
 
-const packageKey="pkg-phase6-idem-0001";
 const packageKey=`pkg-phase6-idem-${runSuffix}`;
 const package1=await call("/v1/agent-versions/"+subject.agentVersionId+"/package",{method:"POST",body:JSON.stringify({
   releaseVersion:"1.0.0",idempotencyKey:packageKey
