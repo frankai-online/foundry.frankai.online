@@ -615,13 +615,28 @@ async function claimOperationalJob():Promise<OperationalJob|null> {
   });
 }
 
-async function finishOperationalJob(job:OperationalJob) {
-  await query(
-    `UPDATE operational_jobs
-     SET status='COMPLETED',completed_at=now(),locked_at=NULL,locked_by=NULL,lock_token=NULL,last_error=NULL
-     WHERE id=$1 AND locked_by=$2 AND lock_token=$3`,
-    [job.id,workerId,job.lock_token],
-  );
+async function finishOperationalJob(job:OperationalJob, stored?:{id:string;key:string;sha256:string;byteSize:number}) {
+  return transaction(async client => {
+    const completed = await client.query(
+      `UPDATE operational_jobs
+       SET status='COMPLETED',completed_at=now(),locked_at=NULL,locked_by=NULL,lock_token=NULL,last_error=NULL
+       WHERE id=$1 AND locked_by=$2 AND lock_token=$3 AND status='RUNNING'`,
+      [job.id,workerId,job.lock_token],
+    );
+    if (!completed.rowCount || !stored) return;
+    const updated = await client.query(
+      `UPDATE artifact_objects
+       SET storage_status='STORED',attempts=attempts+1,last_error=NULL,stored_at=now()
+       WHERE id=$1 AND object_key=$2 AND sha256=$3`,
+      [stored.id,stored.key,stored.sha256],
+    );
+    if (updated.rowCount !== 1) throw new Error("artifact identity changed");
+    await client.query(
+      `INSERT INTO audit_records(actor,action,target_type,target_id,evidence)
+       VALUES ('system','artifact_stored','artifact_object',$1,$2::jsonb)`,
+      [stored.id,JSON.stringify({objectKey:stored.key,sha256:stored.sha256,byteSize:stored.byteSize,workerId})],
+    );
+  });
 }
 
 async function failOperationalJob(job:OperationalJob,error:unknown) {
@@ -668,18 +683,7 @@ async function processOperationalJob(job:OperationalJob) {
 
       const stored=await getArtifactStore().putJson(objectKey,content,expectedSha256);
       const verified=await getArtifactStore().verify(objectKey,expectedSha256);
-      await query(
-        `UPDATE artifact_objects
-         SET storage_status='STORED',attempts=attempts+1,last_error=NULL,stored_at=now()
-         WHERE id=$1`,
-        [artifactObjectId],
-      );
-      await query(
-        `INSERT INTO audit_records(actor,action,target_type,target_id,evidence)
-         VALUES ('system','artifact_stored','artifact_object',$1,$2::jsonb)`,
-        [artifactObjectId,JSON.stringify({objectKey,sha256:stored.sha256,byteSize:verified.byteSize,workerId})],
-      );
-      await finishOperationalJob(job);
+      await finishOperationalJob(job,{id:artifactObjectId,key:objectKey,sha256:stored.sha256,byteSize:verified.byteSize});
       return;
     }
 
@@ -697,8 +701,7 @@ async function processOperationalJob(job:OperationalJob) {
     }
 
     if(job.job_type==="BACKUP_VERIFY") {
-      await finishOperationalJob(job);
-      return;
+      throw new Error("BACKUP_VERIFY requires a verified restore receipt");
     }
 
     throw new Error(`unsupported operational job type ${job.job_type}`);
