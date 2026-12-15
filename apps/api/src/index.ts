@@ -2,7 +2,6 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { URL } from "node:url";
 import { digestSessionToken, issueSessionToken, normalizeEmail, verifyPassword } from "@agent-foundry/auth";
 import { query, transaction } from "@agent-foundry/db";
-import { canonicalJson, sha256Text, type RightsStatus } from "@agent-foundry/domain";
 import { assessContextualAuthorityContract, canonicalJson, sha256Text, type RightsStatus } from "@agent-foundry/domain";
 import { assertSafeObjectKeySegment } from "@agent-foundry/storage";
 import {
@@ -1550,33 +1549,6 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
           ],
         );
 
-        const publicationObjectKey=`workspaces/${item.workspace_id}/agents/${item.registry_id}/versions/${item.version}/publications/${record.rows[0]!.id}.json`;
-        const publicationStorageBody=canonicalJson(payload);
-        const publicationStorageSha256=sha256Text(publicationStorageBody);
-        const publicationArtifact=await client.query<{id:string}>(
-          `INSERT INTO artifact_objects(
-             workspace_id,agent_version_id,kind,object_key,sha256,media_type,byte_size
-           ) VALUES ($1,$2,'PUBLICATION_PAYLOAD',$3,$4,'application/json',$5)
-           RETURNING id`,
-          [
-            item.workspace_id,item.agent_version_id,publicationObjectKey,publicationStorageSha256,
-            Buffer.byteLength(publicationStorageBody),
-          ],
-        );
-        await client.query(
-          `INSERT INTO operational_jobs(workspace_id,job_type,payload)
-           VALUES ($1,'STORE_ARTIFACT',$2::jsonb)`,
-          [
-            item.workspace_id,
-            JSON.stringify({
-              artifactObjectId:publicationArtifact.rows[0]!.id,
-              objectKey:publicationObjectKey,
-              content:payload,
-              expectedSha256:publicationStorageSha256,
-            }),
-          ],
-        );
-
         await client.query(
           `UPDATE lifecycle_readiness
            SET publication_status='PUBLISHED',updated_at=now()
@@ -1788,34 +1760,6 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
            SET status='REGISTERED',response_payload=$2::jsonb,registration_reference=$3,updated_at=now()
            WHERE publication_record_id=$1`,
           [publicationId,JSON.stringify(responsePayload),registrationReference],
-        );
-
-        const registrationEvidence={request:payload,response:responsePayload,registrationReference};
-        const registrationObjectKey=`workspaces/${item.workspace_id}/agents/${item.registry_id}/versions/${item.version}/frankai/${record.rows[0]!.id}.json`;
-        const registrationStorageBody=canonicalJson(registrationEvidence);
-        const registrationStorageSha256=sha256Text(registrationStorageBody);
-        const registrationArtifact=await client.query<{id:string}>(
-          `INSERT INTO artifact_objects(
-             workspace_id,agent_version_id,kind,object_key,sha256,media_type,byte_size
-           ) VALUES ($1,$2,'FRANKAI_REGISTRATION',$3,$4,'application/json',$5)
-           RETURNING id`,
-          [
-            item.workspace_id,item.agent_version_id,registrationObjectKey,registrationStorageSha256,
-            Buffer.byteLength(registrationStorageBody),
-          ],
-        );
-        await client.query(
-          `INSERT INTO operational_jobs(workspace_id,job_type,payload)
-           VALUES ($1,'STORE_ARTIFACT',$2::jsonb)`,
-          [
-            item.workspace_id,
-            JSON.stringify({
-              artifactObjectId:registrationArtifact.rows[0]!.id,
-              objectKey:registrationObjectKey,
-              content:registrationEvidence,
-              expectedSha256:registrationStorageSha256,
-            }),
-          ],
         );
 
         await client.query(
