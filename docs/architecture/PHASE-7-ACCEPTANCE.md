@@ -13,9 +13,16 @@
 | P7-G8 | Backup, checksum, restore verification | IMPLEMENTED |
 | P7-G9 | Security review and HTTP security controls | IMPLEMENTED |
 | P7-G10 | Disaster recovery runbook | IMPLEMENTED |
-| P7-G11 | Production Operations CI | PASS / VERIFIED — run 37137855431 |
-| P7-G12 | Production deployment to foundry.frankai.online | BLOCKED — deployment channel unavailable; authorized workstation relay offline and no Production Deploy workflow run exists |
-| P7-G13 | Production acceptance / rollback evidence | BLOCKED — depends on successful live deployment |
+| P7-G11 | Production Operations CI | BLOCKED — candidate needs fresh CI after failed run 38617884110 |
+| P7-G12 | Production deployment | BLOCKED — no candidate deployment authorised |
+| P7-G13 | Acceptance and rollback | BLOCKED — candidate evidence required |
+
+### Historical evidence only
+
+Earlier G11 run 37137855431 and the following October observations do not qualify the current candidate.
+
+| Gate | Criterion | Historical disposition |
+|---|---|---|
 | P7-G12 | Production deployment to foundry.frankai.online | PASS / DEPLOYED / OBSERVED — Hostinger shared-ingress deployment on 2026-10-04; see deployment evidence |
 | P7-G13 | Production acceptance / rollback evidence | PASS / VERIFIED — HTTPS, login, monitoring, versioned storage, isolated restore and initial-deployment ingress rollback |
 
@@ -54,7 +61,7 @@ The following P1 production-review findings are addressed in the Phase 7 branch 
 - regression coverage exercises expired-lease reclamation, file-mounted backup credentials, and traversal-style release-version rejection.
 ## Live deployment evidence — 4 October 2026
 
-The earlier relay-offline statements above describe the historical repository
-checkpoint. Live deployment is now observed. See
+The earlier relay-offline statements described a historical repository
+checkpoint. Deployment was observed in October. See
 [deployment acceptance](../operations/DEPLOYMENT-2026-10-04.md) for evidence,
 release lineage and remaining OpenAI/registration/off-site scheduling limits.
