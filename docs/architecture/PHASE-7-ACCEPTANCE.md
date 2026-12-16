@@ -13,9 +13,11 @@
 | P7-G8 | Backup, checksum, restore verification | IMPLEMENTED |
 | P7-G9 | Security review and HTTP security controls | IMPLEMENTED |
 | P7-G10 | Disaster recovery runbook | IMPLEMENTED |
-| P7-G11 | Production Operations CI | BLOCKED — candidate needs fresh CI after failed run 38617884110 |
+| P7-G11 | Production Operations CI | PASS at 5a3e7856 · [Production Operations](https://github.com/frankai-online/foundry.frankai.online/actions/runs/49572238211) · recheck every later revision |
 | P7-G12 | Production deployment | BLOCKED — no candidate deployment authorised |
 | P7-G13 | Acceptance and rollback | BLOCKED — candidate evidence required |
+
+The baseline CI result does not demonstrate portable restore, live rollback or a worker restore receipt. Keep G12 and G13 blocked. Test the proposed portable restore in a disposable container from the repository root with `docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges --user postgres -v "$PWD:/review:ro" -w /review --entrypoint sh postgres:17.12-bookworm review/iar005/portable-restore.sh`.
 
 ### Historical evidence only
 
