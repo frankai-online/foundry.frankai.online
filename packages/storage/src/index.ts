@@ -7,6 +7,7 @@ import {
   CreateBucketCommand,
   ListObjectsV2Command,
 } from "@aws-sdk/client-s3";
+import { readFileSync } from "node:fs";
 import { canonicalJson, sha256Text } from "@agent-foundry/domain";
 
 export type ObjectStorageConfig = {
@@ -34,8 +35,8 @@ export function assertSafeObjectKey(key:string) {
 
 export function storageConfigFromEnvironment(): ObjectStorageConfig {
   const bucket=process.env.OBJECT_STORAGE_BUCKET;
-  const accessKeyId=process.env.OBJECT_STORAGE_ACCESS_KEY;
-  const secretAccessKey=process.env.OBJECT_STORAGE_SECRET_KEY;
+  const accessKeyId=secretFromEnvironment("OBJECT_STORAGE_ACCESS_KEY");
+  const secretAccessKey=secretFromEnvironment("OBJECT_STORAGE_SECRET_KEY");
   if(!bucket||!accessKeyId||!secretAccessKey) {
     throw new Error("OBJECT_STORAGE_BUCKET, OBJECT_STORAGE_ACCESS_KEY and OBJECT_STORAGE_SECRET_KEY are required");
   }
@@ -47,6 +48,15 @@ export function storageConfigFromEnvironment(): ObjectStorageConfig {
     secretAccessKey,
     forcePathStyle:(process.env.OBJECT_STORAGE_FORCE_PATH_STYLE??"true")==="true",
   };
+}
+
+function secretFromEnvironment(name:string):string|undefined {
+  const direct=process.env[name];
+  if(direct) return direct;
+  const file=process.env[`${name}_FILE`];
+  if(!file) return undefined;
+  const value=readFileSync(file,"utf8").trim();
+  return value||undefined;
 }
 
 export class ArtifactStore {
