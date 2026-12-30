@@ -1,7 +1,218 @@
-import test from "node:test";
+import test, { before } from "node:test";
 import assert from "node:assert/strict";
 
 const databaseUrl=process.env.DATABASE_URL;
+const fixtureEmail="production-claims-fixture@example.com";
+const apsSha="a".repeat(64);
+const sourceSha="b".repeat(64);
+const releaseSha="c".repeat(64);
+const packageContent='{"fixture": true}';
+
+async function ensureSyntheticPackage() {
+  if(!databaseUrl) return;
+  const {Client}=await import("pg");
+  const client=new Client({connectionString:databaseUrl});
+  await client.connect();
+  try {
+    const existing=await client.query(
+      "SELECT id FROM release_package_records WHERE idempotency_key=$1",
+      ["production-claims-fixture-package"],
+    );
+    if(existing.rowCount) return;
+
+    await client.query("BEGIN");
+    const user=(await client.query(
+      `INSERT INTO app_users(email,display_name,password_hash)
+       VALUES ($1,'Production Claims Fixture','qualification-only')
+       ON CONFLICT (email) DO UPDATE SET display_name=EXCLUDED.display_name
+       RETURNING id`,
+      [fixtureEmail],
+    )).rows[0];
+
+    const workspace=(await client.query(
+      `INSERT INTO workspaces(slug,name)
+       VALUES ('production-claims-fixture','Production Claims Fixture')
+       ON CONFLICT (slug) DO UPDATE SET name=EXCLUDED.name
+       RETURNING id`,
+    )).rows[0];
+
+    await client.query(
+      `INSERT INTO workspace_memberships(workspace_id,user_id,role)
+       VALUES ($1,$2,'OWNER')
+       ON CONFLICT (workspace_id,user_id) DO NOTHING`,
+      [workspace.id,user.id],
+    );
+
+    const project=(await client.query(
+      `INSERT INTO projects(workspace_id,slug,name)
+       VALUES ($1,'default','Production Claims Fixture')
+       ON CONFLICT (workspace_id,slug) DO UPDATE SET name=EXCLUDED.name
+       RETURNING id`,
+      [workspace.id],
+    )).rows[0];
+
+    const agent=(await client.query(
+      `INSERT INTO agents(registry_id,slug,name,class)
+       VALUES ('AGR-PRODUCTION-CLAIMS-FIXTURE','production-claims-fixture','Production Claims Fixture','qualification')
+       ON CONFLICT (registry_id) DO UPDATE SET name=EXCLUDED.name
+       RETURNING id`,
+    )).rows[0];
+
+    const version=(await client.query(
+      `INSERT INTO agent_versions(agent_id,version,status,aps_version)
+       VALUES ($1,'0.0.1','DRAFT','qualification')
+       ON CONFLICT (agent_id,version) DO UPDATE SET aps_version=EXCLUDED.aps_version
+       RETURNING id`,
+      [agent.id],
+    )).rows[0];
+
+    await client.query(
+      `INSERT INTO aps_specifications(agent_version_id,document,sha256)
+       VALUES ($1,'{"fixture":true}'::jsonb,$2)
+       ON CONFLICT (agent_version_id) DO NOTHING`,
+      [version.id,apsSha],
+    );
+
+    const source=(await client.query(
+      `INSERT INTO source_artifacts(
+         source_type,title,sha256,rights_status,project_id,created_by_user_id,content_text
+       ) VALUES ('PROMPT','Production Claims Fixture',$1,'VERIFIED',$2,$3,'fixture')
+       ON CONFLICT DO NOTHING
+       RETURNING id`,
+      [sourceSha,project.id,user.id],
+    )).rows[0];
+
+    const transformation=(await client.query(
+      `INSERT INTO promptforge_transformations(
+         project_id,source_artifact_id,agent_version_id,requested_name,requested_class,
+         status,configuration,record,source_sha256,candidate_sha256,created_by_user_id,validation_status
+       ) VALUES ($1,$2,$3,'Production Claims Fixture','qualification','REQUIRES_REVIEW',
+         '{}'::jsonb,'{}'::jsonb,$4,$5,$6,'PASS')
+       RETURNING id`,
+      [project.id,source.id,version.id,sourceSha,apsSha,user.id],
+    )).rows[0];
+
+    await client.query(
+      `INSERT INTO semantic_reviews(
+         transformation_id,agent_version_id,candidate_sha256,reviewer_user_id,reviewer_role,decision,rationale
+       ) VALUES ($1,$2,$3,$4,'OWNER','APPROVE','qualification fixture approval')`,
+      [transformation.id,version.id,apsSha,user.id],
+    );
+
+    await client.query(
+      `UPDATE lifecycle_readiness
+       SET semantic_approval_status='APPROVED',evaluation_readiness_status='READY'
+       WHERE agent_version_id=$1`,
+      [version.id],
+    );
+    await client.query(
+      "UPDATE agent_versions SET content_sha256=$1,status='CANDIDATE',promoted_at=now() WHERE id=$2",
+      [apsSha,version.id],
+    );
+
+    const plan=(await client.query(
+      `INSERT INTO evaluation_plans(
+         agent_version_id,status,aggregate_outcome,created_by_user_id,started_at,completed_at
+       ) VALUES ($1,'READY',NULL,$2,now(),NULL)
+       RETURNING id`,
+      [version.id,user.id],
+    )).rows[0];
+
+    await client.query("UPDATE agent_versions SET status='VALIDATED' WHERE id=$1",[version.id]);
+    await client.query(
+      `UPDATE evaluation_plans
+       SET status='COMPLETED',aggregate_outcome='PASS',started_at=now(),completed_at=now()
+       WHERE id=$1`,
+      [plan.id],
+    );
+    await client.query("UPDATE agent_versions SET status='EVALUATED' WHERE id=$1",[version.id]);
+
+    const readiness=(await client.query(
+      `INSERT INTO certification_readiness_decisions(
+         agent_version_id,evaluation_plan_id,reviewer_user_id,reviewer_role,
+         decision,rationale,aggregate_outcome
+       ) VALUES ($1,$2,$3,'OWNER','ELIGIBLE','qualification fixture readiness','PASS')
+       RETURNING id`,
+      [version.id,plan.id,user.id],
+    )).rows[0];
+
+    await client.query(
+      `UPDATE lifecycle_readiness
+       SET certification_readiness_status='ELIGIBLE',certification_status='ELIGIBLE'
+       WHERE agent_version_id=$1`,
+      [version.id],
+    );
+
+    const certification=(await client.query(
+      `INSERT INTO certification_records(
+         agent_version_id,evaluation_plan_id,readiness_decision_id,certifier_user_id,
+         certifier_role,decision,rationale,evidence_bundle,canonical_aps_sha256,evaluation_aggregate
+       ) VALUES ($1,$2,$3,$4,'OWNER','CERTIFY','qualification fixture certification',
+         '{"evidence":["synthetic qualification fixture"]}'::jsonb,$5,'PASS')
+       RETURNING id`,
+      [version.id,plan.id,readiness.id,user.id,apsSha],
+    )).rows[0];
+
+    await client.query(
+      `UPDATE lifecycle_readiness
+       SET certification_decision_status='CERTIFIED',certification_status='CERTIFIED'
+       WHERE agent_version_id=$1`,
+      [version.id],
+    );
+    await client.query("UPDATE agent_versions SET status='CERTIFIED' WHERE id=$1",[version.id]);
+
+    const approval=(await client.query(
+      `INSERT INTO release_approval_records(
+         agent_version_id,certification_record_id,approver_user_id,approver_role,
+         decision,rationale,intended_distribution,rights_status
+       ) VALUES ($1,$2,$3,'OWNER','APPROVE','qualification fixture release approval',
+         'qualification','VERIFIED')
+       RETURNING id`,
+      [version.id,certification.id,user.id],
+    )).rows[0];
+
+    await client.query(
+      `UPDATE lifecycle_readiness
+       SET release_approval_status='APPROVED',release_status='ELIGIBLE'
+       WHERE agent_version_id=$1`,
+      [version.id],
+    );
+
+    const release=(await client.query(
+      `INSERT INTO releases(agent_version_id,release_version,integrity_sha256)
+       VALUES ($1,'0.0.1',$2)
+       RETURNING id`,
+      [version.id,releaseSha],
+    )).rows[0];
+
+    const packageSha=(await client.query(
+      "SELECT encode(digest(convert_to($1,'UTF8'),'sha256'),'hex') AS sha",
+      [packageContent],
+    )).rows[0].sha;
+
+    await client.query(
+      `INSERT INTO release_package_records(
+         agent_version_id,release_approval_id,release_id,package_sha256,package_location,
+         idempotency_key,package_manifest,package_content,historical_content_available,created_by_user_id
+       ) VALUES ($1,$2,$3,$4,'fixture://production-claims',$5,
+         '{"fixture":true}'::jsonb,$6::jsonb,true,$7)`,
+      [version.id,approval.id,release.id,packageSha,"production-claims-fixture-package",packageContent,user.id],
+    );
+
+    await client.query(
+      `UPDATE lifecycle_readiness SET packaging_status='PACKAGED' WHERE agent_version_id=$1`,
+      [version.id],
+    );
+    await client.query("COMMIT");
+  } catch(error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    await client.end();
+  }
+}
+
+before(async()=>{ await ensureSyntheticPackage(); });
 
 test("operational reclaim is fenced by a fresh lock token",{skip:!databaseUrl},async()=>{
   const {Client}=await import("pg");
